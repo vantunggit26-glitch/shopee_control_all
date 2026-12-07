@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto'
+import { readTelegramAlertFeed } from './telegram-alert-feed.js'
 
 const encoder = new TextEncoder()
 const uidPattern = /^[A-Za-z0-9_-]{1,128}$/
@@ -111,7 +112,11 @@ export async function handleVoucherAlerts(request, env, headers) {
         || !timingSafeEqual(encoder.encode(settings.tokenHash), encoder.encode(await tokenHash(secret)))) {
         return fail('Mã kết nối không hợp lệ hoặc đã được cấp lại.', 401)
       }
-      return reply({ settings: publicSettings(settings) })
+      const isTelegram = new URL(request.url).searchParams.get('source') === 'telegram'
+      return reply({
+        settings: publicSettings(settings),
+        ...(isTelegram && { feed: await readTelegramAlertFeed(env.VOUCHER_HISTORY, settings.keyword) }),
+      })
     }
 
     const isSettings = path === '/voucher-alerts' && ['GET', 'PUT'].includes(request.method)

@@ -66,6 +66,20 @@ test('creates, edits and rotates a scoped read-only runner token', async (contex
   assert.deepEqual(read, { settings: created.settings })
   const runner = async (token) => request('/runner', token, 'GET', undefined, '')
   assert.deepEqual(await (await runner(created.connectionCode)).json(), read)
+  const now = Math.floor(Date.now() / 1000)
+  records.set('telegram-alert-feed:v1:vouchersan-authenticated', {
+    activatedAt: now - 5,
+    records: [
+      { id: '12_34', publishedAt: now, title: 'MÃ NGƯỜI MỚI  GIẢM 100K', sourceLink: 'https://t.me/vouchersan/34' },
+      { id: '12_33', publishedAt: now - 10, title: 'Mã người mới giảm 80K', sourceLink: 'https://t.me/vouchersan/33' },
+      { id: '12_32', publishedAt: now, title: 'Mã khác', sourceLink: 'https://t.me/vouchersan/32' },
+    ],
+  })
+  const { feed } = await (await request('/runner?source=telegram', created.connectionCode, 'GET', undefined, '')).json()
+  assert.deepEqual(feed.map((record) => [record.id, record.channelName, record.notificationEligible]), [
+    ['telegram:12_34', 'VoucherSan.com', true], ['telegram:12_33', 'VoucherSan.com', false],
+  ])
+  assert.equal((await request('/runner?source=telegram', other)).status, 401)
   assert.equal((await runner(created.connectionCode.replace('owner.', 'other.'))).status, 401)
   assert.equal((await request('', created.connectionCode, 'PUT', settings)).status, 401)
 

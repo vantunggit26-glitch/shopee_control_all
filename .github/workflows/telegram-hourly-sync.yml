@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   # Keep this group stable even when the schedule/name changes. Every workflow

@@ -5,7 +5,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "preview_urls": false,
-  "triggers": { "crons": ["2,22,42 * * * *"] },
+  "triggers": { "crons": [] },
   "observability": { "enabled": true },
   "vars": {
     "FIREBASE_PROJECT_ID": "account-vault-tung",

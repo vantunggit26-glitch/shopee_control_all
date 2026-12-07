@@ -71,8 +71,8 @@ rules_version = '2';
 // Document ID: fixed value discountCodes
 // Fields:
 //   - voucherPlatform: string (required, shopee or lazada)
-//   - voucherChannel: string (optional, all, voucher-public, or
-//     sale-zero-authenticated)
+//   - voucherChannel: string (optional, all, voucher-public,
+//     sale-zero-authenticated, or vouchersan-authenticated)
 //   - updatedAt: timestamp (required, server-managed)
 //
 // Collection: discountCodes/{discountCodeId}
@@ -120,7 +120,7 @@ rules_version = '2';
 //
 // Collection: todoAuthenticated/{chatId_messageId}
 // Documents have the same Telegram message shape as todo, but originate from
-// a channel that is visible only to authenticated application users. The
+// channels that are visible only to authenticated application users. The
 // trusted Admin SDK automation is the only writer.
 //
 // Document: _syncState/telegram_automation
@@ -383,7 +383,8 @@ service cloud.firestore {
             && data.voucherChannel in [
               'all',
               'voucher-public',
-              'sale-zero-authenticated'
+              'sale-zero-authenticated',
+              'vouchersan-authenticated'
             ]))
         && data.updatedAt is timestamp;
     }

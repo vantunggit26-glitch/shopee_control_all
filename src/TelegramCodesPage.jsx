@@ -26,7 +26,7 @@ import {
   setDoc,
 } from 'firebase/firestore'
 import { db, FIREBASE_LOGIN_EMAIL, TELEGRAM_SYNC_TRIGGER_URL } from './firebase'
-import WebsiteVouchers from './WebsiteVouchers'
+import VoucherAlertSettings from './VoucherAlertSettings'
 import { SavedVouchers, VoucherSaveButton } from './SavedVouchers'
 import { useSavedVouchers, voucherBookmark } from './useSavedVouchers'
 import { useTelegramHistory } from './useTelegramHistory'
@@ -59,10 +59,13 @@ const PLATFORM_OPTIONS = Object.entries(PLATFORM_META).map(([value, platform]) =
 }))
 const PUBLIC_CHANNEL_KEY = 'voucher-public'
 const AUTHENTICATED_CHANNEL_KEY = 'sale-zero-authenticated'
+const VOUCHERSAN_CHANNEL_KEY = 'vouchersan-authenticated'
+const VOUCHER_ALERT_WORKER = 'https://shopee-website-vouchers.vantunggit26.workers.dev'
 const CHANNEL_META = {
   all: { label: 'Tất cả kênh' },
   [PUBLIC_CHANNEL_KEY]: { label: 'Săn Voucher Shopee - Lazada', color: 'purple' },
   [AUTHENTICATED_CHANNEL_KEY]: { label: 'Săn Sale 0 đồng', color: 'magenta' },
+  [VOUCHERSAN_CHANNEL_KEY]: { label: 'VoucherSan.com', color: 'orange' },
 }
 const AUTHENTICATED_CHANNEL_OPTIONS = Object.entries(CHANNEL_META).map(([value, channel]) => ({
   label: channel.label,
@@ -262,14 +265,12 @@ function normalizeMessage(documentSnapshot, fallbackChannelKey) {
 }
 
 export default function TelegramCodesPage({ user = null }) {
-  const [mode, setMode] = useState('telegram')
   const [showSaved, setShowSaved] = useState(false)
   const savedVouchers = useSavedVouchers(user?.uid)
   const saved = user?.uid ? savedVouchers : null
-  const subtitle = mode === 'website' ? 'Ưu đãi Shopee và Lazada tổng hợp từ VoucherSan.'
-    : user?.uid
-      ? 'Theo dõi ưu đãi từ các kênh công khai và kênh dành cho tài khoản đăng nhập.'
-      : 'Theo dõi ưu đãi từ kênh công khai. Đăng nhập để xem thêm kênh riêng.'
+  const subtitle = user?.uid
+    ? 'Theo dõi ưu đãi từ các kênh Telegram.'
+    : 'Theo dõi ưu đãi từ kênh Telegram công khai. Đăng nhập để xem thêm kênh riêng.'
 
   return (
     <>
@@ -279,23 +280,15 @@ export default function TelegramCodesPage({ user = null }) {
           <Paragraph type="secondary">{subtitle}</Paragraph>
         </div>
         <div className="voucher-heading-actions">
-          <div className="voucher-mode-picker">
-            <span>Chế độ bảng</span>
-            <Segmented
-              value={mode}
-              onChange={(value) => { setMode(value); setShowSaved(false) }}
-              options={[{ value: 'telegram', label: 'Telegram' }, { value: 'website', label: 'Website' }]}
-              aria-label="Chọn chế độ bảng mã giảm giá"
-            />
-          </div>
+          {saved && <VoucherAlertSettings key={user.uid} user={user} workerUrl={VOUCHER_ALERT_WORKER} />}
           {saved && (
             <Button type={showSaved ? 'primary' : 'default'} aria-pressed={showSaved}
               onClick={() => setShowSaved((value) => !value)}>Mã đã lưu ({saved.items.length})</Button>
           )}
         </div>
       </section>
-      {showSaved && saved ? <SavedVouchers saved={saved} /> : mode === 'website'
-        ? <WebsiteVouchers saved={saved} user={user} /> : <TelegramVouchers key={user?.uid || 'guest'} user={user} saved={saved} />}
+      {showSaved && saved ? <SavedVouchers saved={saved} />
+        : <TelegramVouchers key={user?.uid || 'guest'} user={user} saved={saved} />}
     </>
   )
 }
@@ -320,7 +313,8 @@ function TelegramVouchers({ user, saved }) {
   const today = getDayKey(new Date(currentTime))
   const todayStart = Date.parse(`${today}T00:00:00+07:00`)
   const cutoff = viewFilter === 'today' ? todayStart : todayStart - 4 * 86_400_000
-  const publicHistory = useTelegramHistory('todo', !isPreferenceLoading && channelFilter !== AUTHENTICATED_CHANNEL_KEY, cutoff)
+  const publicHistory = useTelegramHistory('todo', !isPreferenceLoading
+    && (channelFilter === 'all' || channelFilter === PUBLIC_CHANNEL_KEY), cutoff)
   const privateHistory = useTelegramHistory('todoAuthenticated',
     Boolean(user?.uid && !isPreferenceLoading && channelFilter !== PUBLIC_CHANNEL_KEY), cutoff, user?.uid)
   const canTrigger = user?.email?.toLowerCase() === FIREBASE_LOGIN_EMAIL
@@ -409,7 +403,8 @@ function TelegramVouchers({ user, saved }) {
   )
 
   const platformMessages = useMemo(
-    () => channelMessages.filter((item) => item.platforms.includes(platformFilter)),
+    () => channelMessages.filter((item) => item.platforms.includes(platformFilter)
+      || (item.channelKey === VOUCHERSAN_CHANNEL_KEY && item.platforms.length === 0)),
     [channelMessages, platformFilter],
   )
 

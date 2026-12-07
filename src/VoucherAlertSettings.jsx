@@ -99,7 +99,7 @@ export default function VoucherAlertSettings({ user, workerUrl }) {
     <>
       <Button icon={<BellOutlined />} onClick={loadSettings}>Tạo thông báo</Button>
       <Modal
-        title="Thông báo tin ưu đãi qua Gmail"
+        title="Thông báo ưu đãi Telegram qua Gmail"
         open={open}
         onCancel={() => { setOpen(false); setCode('') }}
         onOk={() => form.submit()}
@@ -116,7 +116,9 @@ export default function VoucherAlertSettings({ user, workerUrl }) {
         {error && <Alert type="error" showIcon message={error} />}
         {pending === 'load' && <Text type="secondary">Đang tải cấu hình…</Text>}
         <Form form={form} layout="vertical" onFinish={saveSettings} disabled={!loaded || Boolean(pending)}>
-          <Form.Item name="keyword" label="Từ khóa" rules={[
+          <Form.Item name="keyword" label="Từ khóa"
+            extra="Tìm trong các tin Telegram đã đồng bộ từ tất cả kênh."
+            rules={[
             { required: true, whitespace: true, message: 'Hãy nhập từ khóa.' },
             { min: 3, max: 120, message: 'Từ khóa cần từ 3–120 ký tự.' },
           ]}>
@@ -149,7 +151,7 @@ export default function VoucherAlertSettings({ user, workerUrl }) {
                 <>
                   <ol>
                     <li>Thay mã trong tệp Apps Script hiện có bằng <Link href="/voucher-alerts.gs" download>Tải mã Apps Script</Link>.</li>
-                    <li>Trong <strong>Cài đặt dự án → Thuộc tính tập lệnh</strong>, thêm <Text code>ACCOUNT_VAULT_ALERT_CODE</Text> với giá trị là mã kết nối.</li>
+                    <li>Vào <strong>Cài đặt dự án → Thuộc tính tập lệnh</strong> để đặt <Text code>ACCOUNT_VAULT_ALERT_CODE</Text>. Nếu chỉ chuyển từ Website sang Telegram, giữ nguyên mã đang dùng.</li>
                     <li>Lưu rồi chạy hàm <Text code>installAlerts</Text>. Hàm giữ lại lịch <Text code>checkVouchers</Text> nếu đã có.</li>
                   </ol>
                   <Space direction="vertical" style={{ width: '100%' }}>

@@ -32,14 +32,20 @@ diện hiển thị “Chưa có dữ liệu” thay vì tự tạo giá trị.
 Cloudflare Worker `shopee-telegram-sync-trigger` gọi workflow
 `.github/workflows/telegram-hourly-sync.yml` vào các phút 7, 27, 47 mỗi giờ.
 GitHub có thể xếp hàng sau khi nhận yêu cầu. Workflow đọc tin mới
-từ `@magiamgiavoucher` vào `todo`, và `@magiamgia_deal0d_shopee` vào
-`todoAuthenticated`, theo các từ khóa trong `functions/index.js`.
+từ `@magiamgiavoucher` vào `todo`, và `@magiamgia_deal0d_shopee` cùng
+`@vouchersan` vào `todoAuthenticated`, theo các từ khóa trong `functions/index.js`.
 Mốc tin nhắn cuối của từng kênh lưu trong `_syncState` để tránh ghi trùng.
 Mỗi bản ghi Telegram có `expiresAt` và được tự động xóa sau 5 ngày trong lượt
 đồng bộ kế tiếp.
 
-Tab **Lắng nghe mã** chỉ hiển thị sau khi đăng nhập. Tab mặc định lọc các tin
-trong ngày có chứa `Người mới`, đồng thời cho phép xem mọi tin trong 5 ngày.
+Màn **Mã giảm giá** hiển thị lịch sử Telegram trong 5 ngày. Các kênh trong
+`todoAuthenticated` và nút **Tạo thông báo** yêu cầu đăng nhập.
+
+Workflow trên `main` dùng mã OIDC của GitHub Actions để chuyển các tin đã lọc
+đến Worker thông báo. Worker giữ cấu hình Gmail trong KV và chỉ trả tin khớp
+từ khóa cho Apps Script có mã kết nối hợp lệ. Khi chuyển từ nguồn Website,
+thay mã trong Apps Script bằng `public/voucher-alerts.gs` và giữ nguyên
+`ACCOUNT_VAULT_ALERT_CODE` và lịch `checkVouchers` hiện có.
 
 Repository cần có bốn GitHub Actions secrets:
 

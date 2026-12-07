@@ -16,15 +16,18 @@ function readVoucherJson_(path, token) {
   return JSON.parse(response.getContentText());
 }
 
-function loadVoucherSettings_(props) {
+function loadVoucherSettings_(props, includeFeed = false) {
   const token = (props.getProperty(CONNECTION_PROPERTY) || '').trim();
   if (!token) throw new Error('Thêm ACCOUNT_VAULT_ALERT_CODE trong Cài đặt dự án.');
-  const settings = readVoucherJson_('/voucher-alerts/runner', token).settings;
+  const path = includeFeed ? '/voucher-alerts/runner?source=telegram' : '/voucher-alerts/runner';
+  const result = readVoucherJson_(path, token);
+  const { settings } = result;
   if (!settings || !Array.isArray(settings.emails) || !settings.emails.length
     || !settings.keyword || !Number.isFinite(settings.startsAt)) {
     throw new Error('Chưa đọc được cấu hình thông báo.');
   }
-  return settings;
+  if (includeFeed && !Array.isArray(result.feed)) throw new Error('Chưa đọc được tin Telegram.');
+  return result;
 }
 
 function installAlerts() {
@@ -35,14 +38,12 @@ function installAlerts() {
 }
 
 function verifyAlertConnection() {
-  loadVoucherSettings_(PropertiesService.getScriptProperties());
-  const data = readVoucherJson_('/vouchers');
-  if (!Array.isArray(data.feed)) throw new Error('Chưa đọc được Tin ưu đãi.');
-  console.log('Đã kết nối Account Vault và đọc được Tin ưu đãi.');
+  loadVoucherSettings_(PropertiesService.getScriptProperties(), true);
+  console.log('Đã kết nối Account Vault và đọc được tin Telegram.');
 }
 
 function sendTestEmail() {
-  const settings = loadVoucherSettings_(PropertiesService.getScriptProperties());
+  const { settings } = loadVoucherSettings_(PropertiesService.getScriptProperties());
   for (const email of settings.emails) {
     MailApp.sendEmail(email, '[Account Vault] Gửi thử',
       'Apps Script đã đọc được cấu hình thông báo từ Account Vault.');
@@ -54,13 +55,11 @@ function checkVouchers() {
   if (!lock.tryLock(2000)) return;
   try {
     const props = PropertiesService.getScriptProperties();
-    const settings = loadVoucherSettings_(props);
+    const { settings, feed } = loadVoucherSettings_(props, true);
     if (!settings.enabled) return;
-    const data = readVoucherJson_('/vouchers');
-    if (!Array.isArray(data.feed)) throw new Error('Chưa đọc được Tin ưu đãi.');
     const normalize = value => String(value || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
     const keyword = normalize(settings.keyword);
-    const matched = data.feed.filter(item => item.id && item.publishedAt >= settings.startsAt
+    const matched = feed.filter(item => item.id && item.notificationEligible === true && item.publishedAt >= settings.startsAt
       && normalize(item.title).includes(keyword));
 
     const now = Math.floor(Date.now() / 1000);
@@ -75,7 +74,7 @@ function checkVouchers() {
       if (MailApp.getRemainingDailyQuota() < 1) return;
       const lines = pending.map(item => {
         const link = (item.links || []).find(url => /^https:\/\//i.test(url));
-        return [item.title, link].filter(Boolean).join('\n');
+        return [item.channelName, item.title, link].filter(Boolean).join('\n');
       });
       MailApp.sendEmail(email, `[Account Vault] ${pending.length} tin khớp: ${settings.keyword}`, lines.join('\n\n'));
       props.setProperties(Object.fromEntries(pending.map(item => [sentKey(email, item), String(now)])));
@@ -87,9 +86,7 @@ function checkVouchers() {
 
 // Manual test only: use the full available feed without changing the scheduled job's state.
 function sendLatestVoucherTest() {
-  const settings = loadVoucherSettings_(PropertiesService.getScriptProperties());
-  const { feed } = readVoucherJson_('/vouchers');
-  if (!Array.isArray(feed)) throw new Error('Chưa đọc được Tin ưu đãi.');
+  const { settings, feed } = loadVoucherSettings_(PropertiesService.getScriptProperties(), true);
 
   const normalize = value => String(value || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
   const keyword = normalize(settings.keyword);
@@ -107,7 +104,8 @@ function sendLatestVoucherTest() {
   }
 
   const links = (latest.links || []).filter(url => /^https:\/\//i.test(url));
-  const body = ['Đây là email gửi thử với tin khớp gần nhất:', '', latest.title, ...links].join('\n');
+  const body = ['Đây là email gửi thử với tin Telegram khớp gần nhất:', '', latest.channelName, latest.title, ...links]
+    .filter(Boolean).join('\n');
   for (const email of settings.emails) {
     MailApp.sendEmail(email, `[Account Vault] Gửi thử: ${settings.keyword}`, body);
   }

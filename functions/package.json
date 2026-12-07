@@ -8,7 +8,7 @@
     "node": "22"
   },
   "scripts": {
-    "check": "node --check index.js && node --check run-once.js && node --check telegram-errors.js && node --check create-actions-session.js && node --check session-input.js",
+    "check": "node --check index.js && node --check run-once.js && node --check telegram-errors.js && node --check telegram-alert-publisher.js && node --check create-actions-session.js && node --check session-input.js",
     "test": "node --test telegram-errors.test.js",
     "sync:once": "node run-once.js",
     "session:actions": "node create-actions-session.js"
