@@ -1,7 +1,7 @@
 # Telegram sync trigger Worker
 
 This Worker triggers `.github/workflows/telegram-hourly-sync.yml` through
-GitHub's `workflow_dispatch` API every 20 minutes at :07, :27, and :47 UTC.
+GitHub's `workflow_dispatch` API every 15 minutes at :07, :22, :37, and :52 UTC.
 It also accepts authenticated requests from the Account Vault UI. Both paths
 skip dispatch when a recent run is queued or running. The workflow's
 concurrency group serializes any requests that arrive at the same time.

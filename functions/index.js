@@ -3,6 +3,7 @@ import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore'
 import { TelegramClient } from 'teleproto'
 import { StringSession } from 'teleproto/sessions/index.js'
 import { createTelegramAlertPublisher } from './telegram-alert-publisher.js'
+import { extractVoucherCodes } from './telegram-voucher-codes.js'
 
 initializeApp()
 
@@ -25,7 +26,7 @@ const stateCollectionName = '_syncState'
 const automationStatusDocumentName = 'telegram_automation'
 const automationLogLimit = 20
 const syncScheduleMinutes = Number.parseInt(
-  process.env.TELEGRAM_SYNC_SCHEDULE_MINUTES || '20',
+  process.env.TELEGRAM_SYNC_SCHEDULE_MINUTES || '15',
   10,
 )
 const syncScheduleOffsetMinute = Number.parseInt(
@@ -142,7 +143,7 @@ async function markAutomationStarted(firestore, run) {
 
   await statusReference.set({
     status: 'running',
-    workflowName: 'Telegram sync every 20 minutes',
+    workflowName: `Telegram sync every ${syncScheduleMinutes} minutes`,
     scheduleMinutes: syncScheduleMinutes,
     scheduleOffsetMinute: syncScheduleOffsetMinute,
     currentRun: {
@@ -264,12 +265,6 @@ function extractLinks(text) {
   return [...new Set(matches.map((link) => link.replace(/[),.;!?]+$/gu, '')))].slice(0, 20)
 }
 
-function extractCodes(text) {
-  const textWithoutLinks = String(text).replace(/https?:\/\/[^\s<>"']+/giu, ' ')
-  const matches = textWithoutLinks.match(/\b(?=[A-Z0-9]{5,24}\b)(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*[0-9])[A-Z0-9]+\b/g) || []
-  return [...new Set(matches)].slice(0, 20)
-}
-
 function isShopeeShortLink(value) {
   try {
     const hostname = new URL(value).hostname.toLocaleLowerCase('en')
@@ -298,22 +293,6 @@ async function resolveLink(value) {
   return resolutionPromise
 }
 
-function extractCodesFromLinks(links) {
-  const codes = []
-  for (const value of links) {
-    try {
-      const url = new URL(value)
-      for (const parameterName of ['keyword', 'voucherCode', 'code']) {
-        const candidate = url.searchParams.get(parameterName)?.trim() || ''
-        if (/^(?=.*[A-Z])(?=.*[0-9])[A-Z0-9]{5,40}$/.test(candidate)) codes.push(candidate)
-      }
-    } catch {
-      continue
-    }
-  }
-  return [...new Set(codes)]
-}
-
 async function saveTelegramMessage(firestore, message, targetEntity, source) {
   const text = limitedText(message.message, 10000)
   const chatId = limitedText(message.chatId || targetEntity.id, 100)
@@ -329,7 +308,7 @@ async function saveTelegramMessage(firestore, message, targetEntity, source) {
   const derivedData = {
     matchedKeyword,
     containsNewUserKeyword,
-    detectedCodes: [...new Set([...extractCodes(text), ...extractCodesFromLinks(resolvedLinks)])].slice(0, 20),
+    detectedCodes: extractVoucherCodes(text, [...links, ...resolvedLinks]),
     links,
     resolvedLinks,
     channelKey: source.key,

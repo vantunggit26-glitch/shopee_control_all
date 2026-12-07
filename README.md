@@ -27,10 +27,10 @@ trong `privateConfig/addlivetag`; không ghi API key, cookie hoặc mật khẩu
 nguồn. Dữ liệu Lazada có thể thiếu đánh giá hoặc một số trường khác, khi đó giao
 diện hiển thị “Chưa có dữ liệu” thay vì tự tạo giá trị.
 
-## Đồng bộ Telegram mỗi 20 phút
+## Đồng bộ Telegram mỗi 15 phút
 
 Cloudflare Worker `shopee-telegram-sync-trigger` gọi workflow
-`.github/workflows/telegram-hourly-sync.yml` vào các phút 7, 27, 47 mỗi giờ.
+`.github/workflows/telegram-hourly-sync.yml` vào các phút 7, 22, 37, 52 mỗi giờ.
 GitHub có thể xếp hàng sau khi nhận yêu cầu. Workflow đọc tin mới
 từ `@magiamgiavoucher` vào `todo`, và `@magiamgia_deal0d_shopee` cùng
 `@vouchersan` vào `todoAuthenticated`, theo các từ khóa trong `functions/index.js`.

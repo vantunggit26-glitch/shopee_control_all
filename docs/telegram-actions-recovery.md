@@ -31,10 +31,10 @@ Mở [Repository secrets](https://github.com/vantunggit26-glitch/shopee_control_
 
 ## Chạy lại và xác nhận
 
-1. Mở [workflow Telegram sync every 20 minutes](https://github.com/vantunggit26-glitch/shopee_control_all/actions/workflows/telegram-hourly-sync.yml).
+1. Mở [workflow Telegram sync every 15 minutes](https://github.com/vantunggit26-glitch/shopee_control_all/actions/workflows/telegram-hourly-sync.yml).
 2. Chọn **Run workflow**, nhánh `main`, rồi chạy. Cách này dùng mã mới nhất; Re-run một lượt cũ sẽ chạy lại commit cũ.
 3. Bước `Synchronize Telegram messages` phải báo đồng bộ từng kênh thành công. Nếu còn lỗi, xem dòng lỗi và Job Summary mới để xác định.
 
 Nhóm `concurrency` cố định `telegram-session-sync` ngăn các lượt workflow này trong cùng repository chạy song song. Nếu thêm workflow khác dùng cùng secret trong repository, phải dùng cùng group. Group không khóa được tiến trình trên máy riêng hoặc repository khác, nên session Actions phải được dùng riêng. Nếu vẫn cần listener local, đăng nhập tạo session riêng cho listener và giữ ở `.telegram/session.txt`.
 
-Cloudflare Worker `shopee-telegram-sync-trigger` gọi GitHub Actions mỗi 20 phút. Các lượt tự động xuất hiện dưới sự kiện `workflow_dispatch` như lượt thủ công. Xem log `scheduled` trong tab **Observability** của Worker để biết lượt nào đã gửi, bỏ qua vì job đang chờ hoặc đang chạy, hay gặp lỗi khi gọi GitHub. Nếu nghi lỗi kết nối Telegram, dùng `Run workflow` để kiểm tra trực tiếp trên GitHub.
+Cloudflare Worker `shopee-telegram-sync-trigger` gọi GitHub Actions mỗi 15 phút. Các lượt tự động xuất hiện dưới sự kiện `workflow_dispatch` như lượt thủ công. Xem log `scheduled` trong tab **Observability** của Worker để biết lượt nào đã gửi, bỏ qua vì job đang chờ hoặc đang chạy, hay gặp lỗi khi gọi GitHub. Nếu nghi lỗi kết nối Telegram, dùng `Run workflow` để kiểm tra trực tiếp trên GitHub.

@@ -26,6 +26,7 @@ import {
   setDoc,
 } from 'firebase/firestore'
 import { db, FIREBASE_LOGIN_EMAIL, TELEGRAM_SYNC_TRIGGER_URL } from './firebase'
+import { extractVoucherCodes } from '../functions/telegram-voucher-codes.js'
 import VoucherAlertSettings from './VoucherAlertSettings'
 import { SavedVouchers, VoucherSaveButton } from './SavedVouchers'
 import { useSavedVouchers, voucherBookmark } from './useSavedVouchers'
@@ -71,7 +72,7 @@ const AUTHENTICATED_CHANNEL_OPTIONS = Object.entries(CHANNEL_META).map(([value, 
   label: channel.label,
   value,
 }))
-const DEFAULT_SYNC_INTERVAL_MINUTES = 20
+const DEFAULT_SYNC_INTERVAL_MINUTES = 15
 const DEFAULT_SYNC_OFFSET_MINUTE = 7
 
 function normalizeForSearch(value) {
@@ -178,28 +179,6 @@ function extractLinks(text) {
   return [...new Set(matches.map((link) => link.replace(/[),.;!?]+$/gu, '')))]
 }
 
-function extractCodes(text) {
-  const textWithoutLinks = String(text || '').replace(/https?:\/\/[^\s<>"']+/giu, ' ')
-  const matches = textWithoutLinks.match(/\b(?=[A-Z0-9]{5,24}\b)(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*[0-9])[A-Z0-9]+\b/g) || []
-  return [...new Set(matches)]
-}
-
-function extractCodesFromLinks(links) {
-  const codes = []
-  for (const value of links) {
-    try {
-      const url = new URL(value)
-      for (const parameterName of ['keyword', 'voucherCode', 'code']) {
-        const candidate = url.searchParams.get(parameterName)?.trim() || ''
-        if (/^(?=.*[A-Z])(?=.*[0-9])[A-Z0-9]{5,40}$/.test(candidate)) codes.push(candidate)
-      }
-    } catch {
-      continue
-    }
-  }
-  return [...new Set(codes)]
-}
-
 function detectMessagePlatforms(text, links, resolvedLinks) {
   const searchableText = normalizeForSearch([
     text,
@@ -244,8 +223,8 @@ function normalizeMessage(documentSnapshot, fallbackChannelKey) {
   const links = Array.isArray(data.links) ? data.links : extractLinks(text)
   const resolvedLinks = Array.isArray(data.resolvedLinks) ? data.resolvedLinks : links
   const detectedCodes = [...new Set([
-    ...(Array.isArray(data.detectedCodes) ? data.detectedCodes : extractCodes(text)),
-    ...extractCodesFromLinks(resolvedLinks),
+    ...extractVoucherCodes(text, [...links, ...resolvedLinks]),
+    ...(Array.isArray(data.detectedCodes) ? data.detectedCodes : []),
   ])]
   const platforms = detectMessagePlatforms(text, links, resolvedLinks)
   const matchedKeyword = data.matchedKeyword || findMatchedKeyword(text)
