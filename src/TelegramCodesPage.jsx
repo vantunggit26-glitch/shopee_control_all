@@ -10,11 +10,14 @@ import {
   Select,
   Space,
   Table,
+  Tooltip,
   Typography,
 } from 'antd'
 import {
   DownOutlined,
   CopyOutlined,
+  EyeInvisibleOutlined,
+  EyeOutlined,
   SearchOutlined,
   SyncOutlined,
   UpOutlined,
@@ -24,6 +27,7 @@ import {
   onSnapshot,
   serverTimestamp,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore'
 import { db, FIREBASE_LOGIN_EMAIL, TELEGRAM_SYNC_TRIGGER_URL } from './firebase'
 import { extractVoucherCodes } from '../functions/telegram-voucher-codes.js'
@@ -58,6 +62,7 @@ const PLATFORM_OPTIONS = Object.entries(PLATFORM_META).map(([value, platform]) =
   label: platform.label,
   value,
 }))
+const GUEST_PLATFORM_OPTIONS = [{ label: 'Tất cả', value: 'all' }, ...PLATFORM_OPTIONS]
 const PUBLIC_CHANNEL_KEY = 'voucher-public'
 const AUTHENTICATED_CHANNEL_KEY = 'sale-zero-authenticated'
 const VOUCHERSAN_CHANNEL_KEY = 'vouchersan-authenticated'
@@ -232,6 +237,8 @@ function normalizeMessage(documentSnapshot, fallbackChannelKey) {
   return {
     id: documentSnapshot.id,
     ...data,
+    reference: documentSnapshot.ref,
+    publiclyVisible: data.publiclyVisible === true,
     text,
     links,
     resolvedLinks,
@@ -249,7 +256,7 @@ export default function TelegramCodesPage({ user = null }) {
   const saved = user?.uid ? savedVouchers : null
   const subtitle = user?.uid
     ? 'Theo dõi ưu đãi từ các kênh Telegram.'
-    : 'Theo dõi ưu đãi từ kênh Telegram công khai. Đăng nhập để xem thêm kênh riêng.'
+    : 'Ưu đãi Telegram đã được chia sẻ công khai.'
 
   return (
     <>
@@ -274,9 +281,10 @@ export default function TelegramCodesPage({ user = null }) {
 
 function TelegramVouchers({ user, saved }) {
   const { message } = AntApp.useApp()
-  const [platformFilter, setPlatformFilter] = useState(DEFAULT_PLATFORM)
-  const [channelFilter, setChannelFilter] = useState(user?.uid ? 'all' : PUBLIC_CHANNEL_KEY)
-  const [viewFilter, setViewFilter] = useState('today')
+  const isGuest = !user?.uid
+  const [platformFilter, setPlatformFilter] = useState(isGuest ? 'all' : DEFAULT_PLATFORM)
+  const [channelFilter, setChannelFilter] = useState('all')
+  const [viewFilter, setViewFilter] = useState(isGuest ? 'all' : 'today')
   const [offerFilter, setOfferFilter] = useState('all')
   const [search, setSearch] = useState('')
   const [preferenceError, setPreferenceError] = useState('')
@@ -289,14 +297,16 @@ function TelegramVouchers({ user, saved }) {
   const [currentTime, setCurrentTime] = useState(() => Date.now())
   const [isPreferenceLoading, setIsPreferenceLoading] = useState(Boolean(user?.uid))
   const [isPreferenceSaving, setIsPreferenceSaving] = useState(false)
+  const [publicationInProgress, setPublicationInProgress] = useState(() => new Set())
   const today = getDayKey(new Date(currentTime))
   const todayStart = Date.parse(`${today}T00:00:00+07:00`)
   const cutoff = viewFilter === 'today' ? todayStart : todayStart - 4 * 86_400_000
+  const readOptions = { accessScope: user?.uid, publicOnly: isGuest }
   const publicHistory = useTelegramHistory('todo', !isPreferenceLoading
-    && (channelFilter === 'all' || channelFilter === PUBLIC_CHANNEL_KEY), cutoff)
+    && (channelFilter === 'all' || channelFilter === PUBLIC_CHANNEL_KEY), cutoff, readOptions)
   const privateHistory = useTelegramHistory('todoAuthenticated',
-    Boolean(user?.uid && !isPreferenceLoading && channelFilter !== PUBLIC_CHANNEL_KEY), cutoff, user?.uid)
-  const canTrigger = user?.email?.toLowerCase() === FIREBASE_LOGIN_EMAIL
+    !isPreferenceLoading && channelFilter !== PUBLIC_CHANNEL_KEY, cutoff, readOptions)
+  const isAdmin = Boolean(user?.uid && user.email?.toLowerCase() === FIREBASE_LOGIN_EMAIL)
 
   useEffect(() => {
     const timer = window.setInterval(() => setCurrentTime(Date.now()), 30_000)
@@ -319,7 +329,7 @@ function TelegramVouchers({ user, saved }) {
   }, [user?.uid])
 
   useEffect(() => {
-    if (!canTrigger || !TELEGRAM_SYNC_TRIGGER_URL) return undefined
+    if (!isAdmin || !TELEGRAM_SYNC_TRIGGER_URL) return undefined
     const lifetime = new AbortController()
     async function readWorkerStatus() {
       try {
@@ -337,7 +347,7 @@ function TelegramVouchers({ user, saved }) {
     void readWorkerStatus()
     const interval = window.setInterval(readWorkerStatus, 60_000)
     return () => { lifetime.abort(); window.clearInterval(interval) }
-  }, [canTrigger, user])
+  }, [isAdmin, user])
 
   useEffect(() => {
     if (!user?.uid) return undefined
@@ -382,7 +392,7 @@ function TelegramVouchers({ user, saved }) {
   )
 
   const platformMessages = useMemo(
-    () => channelMessages.filter((item) => item.platforms.includes(platformFilter)
+    () => channelMessages.filter((item) => platformFilter === 'all' || item.platforms.includes(platformFilter)
       || (item.channelKey === VOUCHERSAN_CHANNEL_KEY && item.platforms.length === 0)),
     [channelMessages, platformFilter],
   )
@@ -468,7 +478,7 @@ function TelegramVouchers({ user, saved }) {
   )
 
   async function triggerTelegramSync() {
-    if (!canTrigger || isTriggeringSync || triggerCooldownSeconds > 0) return
+    if (!isAdmin || isTriggeringSync || triggerCooldownSeconds > 0) return
     if (!TELEGRAM_SYNC_TRIGGER_URL) {
       message.error('Endpoint đồng bộ thủ công chưa được cấu hình.')
       return
@@ -508,7 +518,8 @@ function TelegramVouchers({ user, saved }) {
   }
 
   async function changePlatform(value) {
-    if (!(value in PLATFORM_META) || value === platformFilter) return
+    const valid = Object.hasOwn(PLATFORM_META, value) || (isGuest && value === 'all')
+    if (!valid || value === platformFilter) return
 
     const previousPlatform = platformFilter
     setPlatformFilter(value)
@@ -562,6 +573,25 @@ function TelegramVouchers({ user, saved }) {
     }
   }
 
+  async function togglePublication(record) {
+    const path = record.reference.path
+    if (!isAdmin || publicationInProgress.has(path)) return
+    const publiclyVisible = !record.publiclyVisible
+    setPublicationInProgress((previous) => new Set(previous).add(path))
+    try {
+      await updateDoc(record.reference, { publiclyVisible })
+      message.success(publiclyVisible ? 'Khách có thể xem tin này.' : 'Đã ẩn tin này với khách.')
+    } catch {
+      message.error('Không thể đổi quyền xem của tin này.')
+    } finally {
+      setPublicationInProgress((previous) => {
+        const next = new Set(previous)
+        next.delete(path)
+        return next
+      })
+    }
+  }
+
   const columns = [
     {
       title: 'Tin nhắn',
@@ -582,6 +612,16 @@ function TelegramVouchers({ user, saved }) {
             <VoucherSaveButton saved={saved} offer={voucherBookmark(
               'telegram', text, record.resolvedLinks[0] || record.links[0] || record.sourceLink, voucherExpiry(text),
             )} />
+            {isAdmin && (
+              <Tooltip title={record.publiclyVisible ? 'Đang công khai · Bấm để ẩn với khách' : 'Đang ẩn · Bấm để công khai'}>
+                <Button type="text" size="small"
+                  icon={record.publiclyVisible ? <EyeOutlined /> : <EyeInvisibleOutlined />}
+                  aria-label="Hiển thị tin với khách"
+                  aria-pressed={record.publiclyVisible}
+                  loading={publicationInProgress.has(record.reference.path)}
+                  onClick={() => void togglePublication(record)} />
+              </Tooltip>
+            )}
           </div>
           <Paragraph ellipsis={{ rows: 4, expandable: true, symbol: 'Xem thêm' }}>
             {renderLinkedMessage(text, record.links || [], record.resolvedLinks || record.links || [])}
@@ -642,7 +682,7 @@ function TelegramVouchers({ user, saved }) {
               <span>Cloudflare đặt lịch mỗi {syncView.intervalMinutes} phút</span>
             </div>
             <div className="telegram-sync-actions">
-              {canTrigger && <Button
+              {isAdmin && <Button
                 icon={<SyncOutlined />}
                 loading={isTriggeringSync}
                 disabled={['running', 'queued'].includes(syncView.state) || triggerCooldownSeconds > 0}
@@ -732,7 +772,7 @@ function TelegramVouchers({ user, saved }) {
             <Segmented
               className="telegram-platform-filter"
               value={platformFilter}
-              options={PLATFORM_OPTIONS}
+              options={isGuest ? GUEST_PLATFORM_OPTIONS : PLATFORM_OPTIONS}
               disabled={isPreferenceLoading || isPreferenceSaving}
               onChange={changePlatform}
               aria-label="Chọn sàn thương mại điện tử"
@@ -769,7 +809,7 @@ function TelegramVouchers({ user, saved }) {
         </div>
         <Table
           className="telegram-table"
-          rowKey="id"
+          rowKey={(record) => record.reference.path}
           columns={columns}
           dataSource={filteredMessages}
           loading={isPreferenceLoading || publicHistory.loading || privateHistory.loading}
@@ -779,7 +819,8 @@ function TelegramVouchers({ user, saved }) {
             emptyText: (
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={hasMore ? 'Tải thêm để tìm trong các tin cũ hơn.' : 'Chưa có tin Telegram trong bộ lọc này'}
+                description={hasMore ? 'Tải thêm để tìm trong các tin cũ hơn.' : isGuest
+                  ? 'Chưa có mã giảm giá công khai trong bộ lọc này.' : 'Chưa có tin Telegram trong bộ lọc này.'}
               />
             ),
           }}

@@ -110,18 +110,22 @@ rules_version = '2';
 //
 // Collection: todo/{chatId_messageId}
 // Documents are created only by the trusted Telegram automation through the
-// Firebase Admin SDK. All visitors may read them, while every client
-// create/update/delete operation is denied. Relevant fields include:
+// Firebase Admin SDK. Authenticated users may read all documents; guests may
+// read only documents explicitly published with publiclyVisible == true.
+// Client create/delete operations are denied, and only the fixed administrator
+// may update the publiclyVisible flag on Telegram records. Relevant fields include:
 //   - text: string
 //   - messageDate/expiresAt/createdAt: timestamp
 //   - containsNewUserKeyword: boolean
 //   - detectedCodes/links: list
 //   - sourceLink/messageDay/chatTitle: string
+//   - publiclyVisible: boolean (optional; missing/false is hidden from guests)
 //
 // Collection: todoAuthenticated/{chatId_messageId}
-// Documents have the same Telegram message shape as todo, but originate from
-// channels that are visible only to authenticated application users. The
-// trusted Admin SDK automation is the only writer.
+// Documents have the same Telegram message shape and visibility policy as todo,
+// but originate from account-authenticated Telegram channels. The trusted Admin
+// SDK automation creates/deletes records; only the fixed administrator may
+// update publiclyVisible through a client.
 //
 // Document: _syncState/telegram_automation
 // Contains operational status and bounded recent-run summaries for the
@@ -160,6 +164,21 @@ service cloud.firestore {
     function isAdmin() {
       return isAuthenticated()
         && request.auth.token.email == 'tungtv@account.com';
+    }
+
+    function canReadTelegramMessage() {
+      // A guest collection query must include
+      // where('publiclyVisible', '==', true) so Rules can prove this condition.
+      return isAuthenticated() || resource.data.publiclyVisible == true;
+    }
+
+    function isValidTelegramVisibilityUpdate() {
+      return resource.data.source == 'telegram'
+        && request.resource.data.source == 'telegram'
+        && request.resource.data.keys().hasAll(['publiclyVisible'])
+        && request.resource.data.publiclyVisible is bool
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['publiclyVisible'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasAny(['publiclyVisible']);
     }
 
     // Account documents intentionally contain no UID field; ownership comes
@@ -668,18 +687,21 @@ service cloud.firestore {
     }
 
     match /todo/{todoId} {
-      // Public read access is intentional: visitors can view Telegram codes without login.
-      allow read: if true;
+      allow get, list: if canReadTelegramMessage();
 
-      // No client writes are allowed. The Admin SDK automation bypasses rules.
+      allow update: if isAdmin()
+        && isValidTelegramVisibilityUpdate();
+
+      // No client creates/deletes. The Admin SDK automation bypasses rules.
     }
 
     match /todoAuthenticated/{todoId} {
-      // This collection contains messages from an account-only Telegram
-      // channel. Authentication is required even for direct Firestore reads.
-      allow read: if isAuthenticated();
+      allow get, list: if canReadTelegramMessage();
 
-      // No client writes are allowed. The Admin SDK automation bypasses rules.
+      allow update: if isAdmin()
+        && isValidTelegramVisibilityUpdate();
+
+      // No client creates/deletes. The Admin SDK automation bypasses rules.
     }
 
     match /_syncState/telegram_automation {

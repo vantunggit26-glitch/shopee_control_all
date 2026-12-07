@@ -38,8 +38,9 @@ Mốc tin nhắn cuối của từng kênh lưu trong `_syncState` để tránh 
 Mỗi bản ghi Telegram có `expiresAt` và được tự động xóa sau 5 ngày trong lượt
 đồng bộ kế tiếp.
 
-Màn **Mã giảm giá** hiển thị lịch sử Telegram trong 5 ngày. Các kênh trong
-`todoAuthenticated` và nút **Tạo thông báo** yêu cầu đăng nhập.
+Màn **Mã giảm giá** hiển thị lịch sử Telegram trong 5 ngày. Khách chỉ xem được
+các tin được quản trị viên bật công khai bằng nút con mắt. Người đã đăng nhập
+có thể xem lịch sử và cấu hình thông báo Gmail.
 
 Workflow trên `main` dùng mã OIDC của GitHub Actions để chuyển các tin đã lọc
 đến Worker thông báo. Worker giữ cấu hình Gmail trong KV và chỉ trả tin khớp

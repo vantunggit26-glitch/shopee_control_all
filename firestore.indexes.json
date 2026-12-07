@@ -1,4 +1,21 @@
 {
-  "indexes": [],
+  "indexes": [
+    {
+      "collectionGroup": "todo",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "publiclyVisible", "order": "ASCENDING" },
+        { "fieldPath": "messageDate", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "todoAuthenticated",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "publiclyVisible", "order": "ASCENDING" },
+        { "fieldPath": "messageDate", "order": "DESCENDING" }
+      ]
+    }
+  ],
   "fieldOverrides": []
 }

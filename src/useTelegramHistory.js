@@ -5,23 +5,30 @@ import { db } from './firebase'
 const pageSize = 40
 const empty = { scope: '', docs: [], loading: false, loadingMore: false, hasMore: false, error: '' }
 
-export function useTelegramHistory(collectionName, enabled, cutoff, accessScope = '') {
-  const scope = enabled ? `${collectionName}/${cutoff}/${accessScope}` : ''
+export function useTelegramHistory(collectionName, enabled, cutoff, { accessScope = '', publicOnly = false } = {}) {
+  const scope = enabled ? `${collectionName}/${cutoff}/${publicOnly ? 'guest' : accessScope}` : ''
   const [view, setView] = useState(empty)
+  const [publicPage, setPublicPage] = useState({ scope: '', size: pageSize })
+  const queryLimit = publicOnly && publicPage.scope === scope ? publicPage.size : pageSize
   const session = useRef(null)
 
   useEffect(() => {
     if (!scope) return undefined
     const base = query(collection(db, collectionName),
+      ...(publicOnly ? [where('publiclyVisible', '==', true)] : []),
       where('messageDate', '>=', Timestamp.fromMillis(cutoff)), orderBy('messageDate', 'desc'))
     const current = { base, latest: [], older: new Map(), cursor: null, paging: false, loadedOlder: false, hasMore: false }
     session.current = current
 
     function update(snapshot) {
       if (session.current !== current) return
+      if (publicOnly && snapshot.metadata.fromCache) {
+        setView({ ...empty, scope, loading: true })
+        return
+      }
       if (!current.loadedOlder) {
         current.cursor = snapshot.docs.at(-1) || null
-        current.hasMore = snapshot.size === pageSize
+        current.hasMore = snapshot.size === queryLimit
       } else {
         for (const item of current.latest) current.older.set(item.id, item)
         for (const item of snapshot.docs) current.older.delete(item.id)
@@ -33,21 +40,26 @@ export function useTelegramHistory(collectionName, enabled, cutoff, accessScope 
       })
     }
 
-    const unsubscribe = onSnapshot(query(base, limit(pageSize)), update, () => {
+    const unsubscribe = onSnapshot(query(base, limit(queryLimit)), { includeMetadataChanges: publicOnly }, update, () => {
       setView({ ...empty, scope, error: 'Không thể tải tin Telegram. Hãy kiểm tra kết nối.' })
     })
     return () => {
       session.current = null
       unsubscribe()
     }
-  }, [scope, collectionName, cutoff])
+  }, [scope, collectionName, cutoff, publicOnly, queryLimit])
 
   async function loadMore() {
     const current = session.current
     if (!current?.cursor || !current.hasMore || current.paging || view.scope !== scope) return
     current.paging = true
-    current.loadedOlder = true
     setView((previous) => ({ ...previous, loadingMore: true, error: '' }))
+    if (publicOnly) {
+      // Keep all loaded guest rows under one live query so unpublishing removes older rows too.
+      setPublicPage({ scope, size: queryLimit + pageSize })
+      return
+    }
+    current.loadedOlder = true
     try {
       const snapshot = await getDocs(query(current.base, startAfter(current.cursor), limit(pageSize)))
       if (session.current !== current) return
