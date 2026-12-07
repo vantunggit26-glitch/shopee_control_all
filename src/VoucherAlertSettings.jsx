@@ -42,7 +42,9 @@ export default function VoucherAlertSettings({ user, workerUrl }) {
     setError('')
     try {
       const { settings } = await request('GET')
-      form.setFieldsValue(settings ?? { keyword: 'Mã người mới giảm', emails: [], enabled: true })
+      form.setFieldsValue(settings
+        ? { ...settings, keywords: settings.keywords ?? [settings.keyword] }
+        : { keywords: ['Mã người mới giảm'], emails: [], enabled: true })
       setSaved(settings)
       setLoaded(true)
     } catch (err) {
@@ -116,13 +118,14 @@ export default function VoucherAlertSettings({ user, workerUrl }) {
         {error && <Alert type="error" showIcon message={error} />}
         {pending === 'load' && <Text type="secondary">Đang tải cấu hình…</Text>}
         <Form form={form} layout="vertical" onFinish={saveSettings} disabled={!loaded || Boolean(pending)}>
-          <Form.Item name="keyword" label="Từ khóa"
-            extra="Tìm trong các tin Telegram đã đồng bộ từ tất cả kênh."
-            rules={[
-            { required: true, whitespace: true, message: 'Hãy nhập từ khóa.' },
-            { min: 3, max: 120, message: 'Từ khóa cần từ 3–120 ký tự.' },
-          ]}>
-            <Input maxLength={120} placeholder="Ví dụ: Mã người mới giảm" />
+          <Form.Item name="keywords" label="Từ khóa"
+            extra="Nhấn Enter hoặc dấu phẩy để thêm. Khớp bất kỳ từ khóa nào trong nội dung tin hoặc mã tách từ link."
+            rules={[{ validator: (_, values) => (
+              values?.length && values.length <= 20 && values.every((value) => value.trim().length >= 3 && value.trim().length <= 120)
+                ? Promise.resolve() : Promise.reject(new Error('Nhập 1–20 từ khóa, mỗi từ khóa 3–120 ký tự.'))
+            ) }]}>
+            <Select mode="tags" tokenSeparators={[',', ';', '\n']} maxCount={20}
+              open={false} placeholder="Ví dụ: 100KHSDECW1, Mã người mới giảm" />
           </Form.Item>
           <Form.Item name="emails" label="Gmail nhận thông báo"
             extra="Nhấn Enter hoặc dùng dấu phẩy để thêm từng địa chỉ. Tối đa 10 Gmail."
@@ -150,7 +153,7 @@ export default function VoucherAlertSettings({ user, workerUrl }) {
               children: (
                 <>
                   <ol>
-                    <li>Thay mã trong tệp Apps Script hiện có bằng <Link href="/voucher-alerts.gs" download>Tải mã Apps Script</Link>.</li>
+                    <li>Thay mã trong tệp Apps Script một lần để nhận nhiều từ khóa và mã từ link. <Link href="/voucher-alerts.gs" download>Tải mã Apps Script</Link>.</li>
                     <li>Vào <strong>Cài đặt dự án → Thuộc tính tập lệnh</strong> để đặt <Text code>ACCOUNT_VAULT_ALERT_CODE</Text>. Nếu chỉ chuyển từ Website sang Telegram, giữ nguyên mã đang dùng.</li>
                     <li>Lưu rồi chạy hàm <Text code>installAlerts</Text>. Hàm giữ lại lịch <Text code>checkVouchers</Text> nếu đã có.</li>
                   </ol>

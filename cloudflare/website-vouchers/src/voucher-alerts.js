@@ -5,6 +5,8 @@ const encoder = new TextEncoder()
 const uidPattern = /^[A-Za-z0-9_-]{1,128}$/
 const gmailPattern = /^[\w.+-]+@(?:gmail|googlemail)\.com$/i
 const maxRecipients = 10
+const maxKeywords = 20
+const maxSettingsBytes = 16 * 1024
 
 function bearerToken(request) {
   return /^Bearer ([^\s]+)$/i.exec(request.headers.get('Authorization') || '')?.[1] || ''
@@ -54,12 +56,13 @@ function settingsKey(uid) {
 
 function publicSettings(settings) {
   if (!settings) return null
-  const { keyword, emails, enabled, startsAt } = settings
-  return { keyword, emails, enabled, startsAt }
+  const { emails, enabled, startsAt } = settings
+  const keywords = settings.keywords ?? [settings.keyword]
+  return { keyword: keywords[0], keywords, emails, enabled, startsAt }
 }
 
 async function readSettings(request) {
-  if (!request.body || Number(request.headers.get('Content-Length')) > 4096) return null
+  if (!request.body || Number(request.headers.get('Content-Length')) > maxSettingsBytes) return null
   const reader = request.body.getReader()
   const decoder = new TextDecoder()
   let size = 0
@@ -69,7 +72,7 @@ async function readSettings(request) {
       const { done, value } = await reader.read()
       if (done) break
       size += value.byteLength
-      if (size > 4096) {
+      if (size > maxSettingsBytes) {
         await reader.cancel()
         return null
       }
@@ -84,16 +87,28 @@ async function readSettings(request) {
 }
 
 function normalizeSettings(input) {
-  if (typeof input?.keyword !== 'string' || !Array.isArray(input.emails)
+  const values = input?.keywords ?? [input?.keyword]
+  if (!Array.isArray(values) || !values.length || values.length > maxKeywords
+    || values.some((value) => typeof value !== 'string') || !Array.isArray(input?.emails)
     || typeof input.enabled !== 'boolean' || input.emails.length > maxRecipients
     || input.emails.some((email) => typeof email !== 'string')) return null
-  const keyword = input.keyword.normalize('NFKC').trim().replace(/\s+/g, ' ')
+  const keywords = []
+  const seen = new Set()
+  for (const value of values) {
+    const keyword = value.normalize('NFKC').trim().replace(/\s+/g, ' ')
+    if (keyword.length < 3 || keyword.length > 120) return null
+    const folded = keyword.toLowerCase()
+    if (!seen.has(folded)) keywords.push(keyword)
+    seen.add(folded)
+  }
   const emails = [...new Set(input.emails.map((email) => email.trim().toLowerCase()
     .replace(/@googlemail\.com$/, '@gmail.com')))]
-  if (keyword.length < 3 || keyword.length > 120 || !emails.length
+  if (!emails.length
     || emails.some((email) => email.length > 254 || !gmailPattern.test(email))) return null
-  return { keyword, emails, enabled: input.enabled }
+  return { keywords, emails, enabled: input.enabled }
 }
+
+const keywordSet = (keywords) => JSON.stringify(keywords.map((keyword) => keyword.toLowerCase()).sort())
 
 export async function handleVoucherAlerts(request, env, headers) {
   const path = new URL(request.url).pathname
@@ -115,7 +130,7 @@ export async function handleVoucherAlerts(request, env, headers) {
       const isTelegram = new URL(request.url).searchParams.get('source') === 'telegram'
       return reply({
         settings: publicSettings(settings),
-        ...(isTelegram && { feed: await readTelegramAlertFeed(env.VOUCHER_HISTORY, settings.keyword) }),
+        ...(isTelegram && { feed: await readTelegramAlertFeed(env.VOUCHER_HISTORY, publicSettings(settings).keywords) }),
       })
     }
 
@@ -131,11 +146,12 @@ export async function handleVoucherAlerts(request, env, headers) {
     if (request.method === 'GET') return reply({ settings: publicSettings(old) })
     if (isRotate && !old) return fail('Hãy lưu thông báo trước khi tạo mã kết nối.', 409)
     const input = isRotate ? publicSettings(old) : normalizeSettings(await readSettings(request))
-    if (!input) return fail('Nhập từ khóa từ 3–120 ký tự và từ 1–10 địa chỉ Gmail hợp lệ.', 400)
+    if (!input) return fail('Nhập 1–20 từ khóa dài 3–120 ký tự và 1–10 địa chỉ Gmail hợp lệ.', 400)
 
-    const changed = !old || old.enabled !== input.enabled || old.keyword !== input.keyword
+    const changed = !old || old.enabled !== input.enabled || keywordSet(publicSettings(old).keywords) !== keywordSet(input.keywords)
       || [...old.emails].sort().join(',') !== [...input.emails].sort().join(',')
-    if (!changed && !isRotate) return reply({ settings: publicSettings(old) })
+    const sameKeywords = JSON.stringify(publicSettings(old)?.keywords) === JSON.stringify(input.keywords)
+    if (!changed && sameKeywords && !isRotate) return reply({ settings: publicSettings(old) })
     const secret = !old || isRotate ? hex(crypto.getRandomValues(new Uint8Array(32))) : ''
     const settings = {
       ...input,

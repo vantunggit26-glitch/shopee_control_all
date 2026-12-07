@@ -9,6 +9,7 @@ test('the existing Apps Script trigger uses saved settings, sends only matching 
   const props = { ACCOUNT_VAULT_ALERT_CODE: 'test-token' }
   const settings = {
     startsAt: 200, enabled: true, keyword: 'Mã người mới giảm', emails: ['first@gmail.com', 'second@gmail.com'],
+    keywords: ['Mã người mới giảm', '100KHSDECW1', 'CBIGB'],
   }
   const sent = []
   const feed = [
@@ -17,6 +18,7 @@ test('the existing Apps Script trigger uses saved settings, sends only matching 
       channelName: 'VoucherSan.com', notificationEligible: true },
     { publishedAt: 202, id: 'other', title: 'Mã cho mọi tài khoản', notificationEligible: true },
     { publishedAt: 203, id: 'backfilled', title: 'Mã người mới giảm lịch sử', notificationEligible: false },
+    { publishedAt: 204, id: 'code-from-link', title: 'Ưu đãi chỉ có link', codes: ['100KHSDECW1CBIGB'], notificationEligible: true },
   ]
   const app = runInNewContext(code + '\n;({ checkVouchers, installAlerts })', {
     console: { log() {} },
@@ -42,6 +44,9 @@ test('the existing Apps Script trigger uses saved settings, sends only matching 
   assert.deepEqual(sent.map(message => message[0]), settings.emails)
   assert.match(sent[0][2], /100K/)
   assert.match(sent[0][2], /VoucherSan\.com/)
+  assert.match(sent[0][2], /Mã: 100KHSDECW1CBIGB/)
+  assert.match(sent[0][2], /Từ khóa khớp: 100KHSDECW1, CBIGB/)
+  assert.equal(sent[0][2].match(/Ưu đãi chỉ có link/g).length, 1)
   assert.doesNotMatch(sent[0][2], /cũ|mọi tài khoản|lịch sử/)
 
   settings.enabled = false

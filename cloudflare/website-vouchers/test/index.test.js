@@ -55,6 +55,9 @@ test('only the signed Telegram sync workflow can publish private Telegram record
   assert.equal((await publish(token(), [item, { ...item, id: '42_124', publishedAt: now }])).status, 204)
   assert.equal(storage.get(storedKey).records.length, 2)
   assert.equal(storage.get(storedKey).activatedAt, first.activatedAt)
+  const replacement = { ...item, id: '42_124', publishedAt: now, codes: ['100KHSDECW1CBIGB'] }
+  assert.equal((await publish(token(), { records: [replacement], removedIds: [item.id] })).status, 204)
+  assert.deepEqual(storage.get(storedKey).records, [replacement])
   assert.equal((await worker.fetch(new Request(url), env)).status, 404)
   assert.equal((await worker.fetch(new Request(new URL('/vouchers', url)), env)).status, 410)
 })

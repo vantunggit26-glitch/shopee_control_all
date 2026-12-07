@@ -256,7 +256,7 @@ export default function TelegramCodesPage({ user = null }) {
   const saved = user?.uid ? savedVouchers : null
   const subtitle = user?.uid
     ? 'Theo dõi ưu đãi từ các kênh Telegram.'
-    : 'Ưu đãi Telegram đã được chia sẻ công khai.'
+    : 'Ưu đãi công khai từ các kênh Telegram.'
 
   return (
     <>

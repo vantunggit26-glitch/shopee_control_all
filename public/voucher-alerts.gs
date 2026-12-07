@@ -22,12 +22,27 @@ function loadVoucherSettings_(props, includeFeed = false) {
   const path = includeFeed ? '/voucher-alerts/runner?source=telegram' : '/voucher-alerts/runner';
   const result = readVoucherJson_(path, token);
   const { settings } = result;
+  const keywords = settings?.keywords ?? [settings?.keyword];
   if (!settings || !Array.isArray(settings.emails) || !settings.emails.length
-    || !settings.keyword || !Number.isFinite(settings.startsAt)) {
+    || !Array.isArray(keywords) || !keywords.length
+    || keywords.some(value => typeof value !== 'string' || !value.trim()) || !Number.isFinite(settings.startsAt)) {
     throw new Error('Chưa đọc được cấu hình thông báo.');
   }
   if (includeFeed && !Array.isArray(result.feed)) throw new Error('Chưa đọc được tin Telegram.');
-  return result;
+  return { ...result, settings: { ...settings, keywords } };
+}
+
+function matchedVoucherKeywords_(item, keywords) {
+  const normalize = value => String(value || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+  const searchable = [item.title, ...(item.codes || [])].map(normalize);
+  return keywords.filter(keyword => searchable.some(value => value.includes(normalize(keyword))));
+}
+
+function formatVoucherAlert_(item, keywords) {
+  const link = (item.links || []).find(url => /^https:\/\//i.test(url));
+  return [item.channelName, item.title,
+    item.codes?.length ? `Mã: ${item.codes.join(', ')}` : '',
+    `Từ khóa khớp: ${keywords.join(', ')}`, link].filter(Boolean).join('\n');
 }
 
 function installAlerts() {
@@ -57,10 +72,9 @@ function checkVouchers() {
     const props = PropertiesService.getScriptProperties();
     const { settings, feed } = loadVoucherSettings_(props, true);
     if (!settings.enabled) return;
-    const normalize = value => String(value || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
-    const keyword = normalize(settings.keyword);
-    const matched = feed.filter(item => item.id && item.notificationEligible === true && item.publishedAt >= settings.startsAt
-      && normalize(item.title).includes(keyword));
+    const matched = feed.filter(item => item.id && item.notificationEligible === true && item.publishedAt >= settings.startsAt)
+      .map(item => ({ item, keywords: matchedVoucherKeywords_(item, settings.keywords) }))
+      .filter(({ keywords }) => keywords.length > 0);
 
     const now = Math.floor(Date.now() / 1000);
     const sent = props.getProperties();
@@ -69,15 +83,12 @@ function checkVouchers() {
     }
     const sentKey = (email, item) => `sent:${email}:${item.id}`;
     for (const email of settings.emails) {
-      const pending = matched.filter(item => !sent[sentKey(email, item)]).slice(0, 20);
+      const pending = matched.filter(({ item }) => !sent[sentKey(email, item)]).slice(0, 20);
       if (!pending.length) continue;
       if (MailApp.getRemainingDailyQuota() < 1) return;
-      const lines = pending.map(item => {
-        const link = (item.links || []).find(url => /^https:\/\//i.test(url));
-        return [item.channelName, item.title, link].filter(Boolean).join('\n');
-      });
-      MailApp.sendEmail(email, `[Account Vault] ${pending.length} tin khớp: ${settings.keyword}`, lines.join('\n\n'));
-      props.setProperties(Object.fromEntries(pending.map(item => [sentKey(email, item), String(now)])));
+      const lines = pending.map(({ item, keywords }) => formatVoucherAlert_(item, keywords));
+      MailApp.sendEmail(email, `[Account Vault] ${pending.length} tin Telegram khớp từ khóa`, lines.join('\n\n'));
+      props.setProperties(Object.fromEntries(pending.map(({ item }) => [sentKey(email, item), String(now)])));
     }
   } finally {
     lock.releaseLock();
@@ -88,26 +99,23 @@ function checkVouchers() {
 function sendLatestVoucherTest() {
   const { settings, feed } = loadVoucherSettings_(PropertiesService.getScriptProperties(), true);
 
-  const normalize = value => String(value || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
-  const keyword = normalize(settings.keyword);
   let latest;
   for (const item of feed) {
-    if (item?.id && Number.isFinite(item.publishedAt) && normalize(item.title).includes(keyword)
+    if (item?.id && Number.isFinite(item.publishedAt) && matchedVoucherKeywords_(item, settings.keywords).length
       && (!latest || item.publishedAt > latest.publishedAt)) latest = item;
   }
   if (!latest) {
-    console.log(`Không tìm thấy tin chứa “${settings.keyword}”. Không gửi email.`);
+    console.log('Không tìm thấy tin hoặc mã khớp từ khóa. Không gửi email.');
     return;
   }
   if (MailApp.getRemainingDailyQuota() < settings.emails.length) {
     throw new Error('Hạn mức gửi email còn lại không đủ cho danh sách Gmail đã lưu.');
   }
 
-  const links = (latest.links || []).filter(url => /^https:\/\//i.test(url));
-  const body = ['Đây là email gửi thử với tin Telegram khớp gần nhất:', '', latest.channelName, latest.title, ...links]
-    .filter(Boolean).join('\n');
+  const keywords = matchedVoucherKeywords_(latest, settings.keywords);
+  const body = 'Đây là email gửi thử với tin Telegram khớp gần nhất:\n\n' + formatVoucherAlert_(latest, keywords);
   for (const email of settings.emails) {
-    MailApp.sendEmail(email, `[Account Vault] Gửi thử: ${settings.keyword}`, body);
+    MailApp.sendEmail(email, `[Account Vault] Gửi thử: ${keywords[0]}`, body);
   }
   console.log(`Đã gửi thử tin mới nhất tới ${settings.emails.length} địa chỉ Gmail.`);
 }

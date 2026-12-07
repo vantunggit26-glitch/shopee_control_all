@@ -4,6 +4,7 @@ import { TelegramClient } from 'teleproto'
 import { StringSession } from 'teleproto/sessions/index.js'
 import { createTelegramAlertPublisher } from './telegram-alert-publisher.js'
 import { extractVoucherCodes } from './telegram-voucher-codes.js'
+import { prepareVoucherReconciliation } from './telegram-voucher-reconciliation.js'
 
 initializeApp()
 
@@ -159,16 +160,16 @@ async function markAutomationStarted(firestore, run) {
   }, { merge: true })
 }
 
-async function markAutomationCompleted(firestore, run, status, results, error = null) {
+async function markAutomationCompleted(firestore, run, status, results, error = null, duplicateDeletedCount = 0) {
   const statusReference = firestore
     .collection(stateCollectionName)
     .doc(automationStatusDocumentName)
   const completedAt = new Date()
   const durationMs = Math.max(0, completedAt.getTime() - run.startedAt.getTime())
-  const summary = summarizeSyncResults(results)
+  const summary = { ...summarizeSyncResults(results), duplicateDeletedCount }
   const errorMessage = status === 'failure' ? sanitizeSyncError(error) : ''
   const message = status === 'success'
-    ? `Đã kiểm tra ${summary.sourceCount} kênh, thêm ${summary.createdCount} tin mới và xóa ${summary.deletedCount} tin hết hạn.`
+    ? `Đã kiểm tra ${summary.sourceCount} kênh, thêm ${summary.createdCount} tin mới, xóa ${summary.deletedCount} tin hết hạn và ${duplicateDeletedCount} tin trùng.`
     : `Đồng bộ thất bại: ${errorMessage}`
   const snapshot = await statusReference.get()
   const previousLogs = snapshot.exists && Array.isArray(snapshot.get('logs'))
@@ -322,11 +323,16 @@ async function saveTelegramMessage(firestore, message, targetEntity, source) {
   const documentReference = firestore
     .collection(source.firestoreCollection)
     .doc(createDocumentId(chatId, telegramMessageId))
+  const alertRecord = {
+    id: documentReference.id, title: text, channel: source.key, sourceLink,
+    publishedAt: Math.floor(messageDate.getTime() / 1000), codes: derivedData.detectedCodes,
+  }
 
   try {
     await documentReference.create({
       status: 'pending',
       completed: false,
+      publiclyVisible: true,
       source: 'telegram',
       text,
       telegramMessageId,
@@ -340,11 +346,11 @@ async function saveTelegramMessage(firestore, message, targetEntity, source) {
       createdAt: FieldValue.serverTimestamp(),
       ...derivedData,
     })
-    return true
+    return { created: true, alertRecord }
   } catch (error) {
     if (error.code === 6 || error.code === 'already-exists') {
       await documentReference.set(derivedData, { merge: true })
-      return false
+      return { created: false, alertRecord }
     }
     throw error
   }
@@ -422,7 +428,7 @@ async function deleteExpiredTelegramMessages(firestore, collectionName) {
   return deletedCount
 }
 
-async function synchronizeTelegramSource(client, firestore, source, publishAlerts) {
+async function synchronizeTelegramSource(client, firestore, source) {
   const stateReference = firestore.collection(stateCollectionName).doc(source.stateDocument)
   const stateSnapshot = await stateReference.get()
   const lastMessageId = stateSnapshot.exists
@@ -431,7 +437,6 @@ async function synchronizeTelegramSource(client, firestore, source, publishAlert
   const shouldBackfillAllMessages = !stateSnapshot.get('allMessagesBackfilledAt')
     || Number(stateSnapshot.get('linkResolutionVersion') || 0) < linkResolutionVersion
     || Number(stateSnapshot.get('filterKeywordsVersion') || 0) < filterKeywordsVersion
-  const shouldBackfillAlerts = publishAlerts && !stateSnapshot.get('telegramAlertFeedBackfilledAt')
   const retentionMigration = await migrateTelegramRetention(
     firestore,
     stateSnapshot,
@@ -458,7 +463,7 @@ async function synchronizeTelegramSource(client, firestore, source, publishAlert
     180_000,
     `Tải tin nhắn Telegram ${source.targetChat}`,
   )
-  const backfillMessages = shouldBackfillAllMessages || shouldBackfillAlerts
+  const backfillMessages = shouldBackfillAllMessages
     ? await withTimeout(
       client.getMessages(targetEntity, { limit: backfillMessageLimit }),
       240_000,
@@ -476,6 +481,7 @@ async function synchronizeTelegramSource(client, firestore, source, publishAlert
   let matchedCount = 0
   let createdCount = 0
   const messagesToSave = []
+  const alertRecords = []
 
   for (const message of orderedMessages) {
     const messageId = Number(message.id)
@@ -495,7 +501,8 @@ async function synchronizeTelegramSource(client, firestore, source, publishAlert
         .filter((message) => shouldBackfillAllMessages || Number(message.id) > lastMessageId)
         .map((message) => saveTelegramMessage(firestore, message, targetEntity, source)),
     )
-    createdCount += results.filter(Boolean).length
+    createdCount += results.filter(({ created }) => created).length
+    alertRecords.push(...results.map(({ alertRecord }) => alertRecord))
   }
 
   const stateUpdate = {
@@ -522,20 +529,6 @@ async function synchronizeTelegramSource(client, firestore, source, publishAlert
     stateUpdate.filterKeywordsVersion = filterKeywordsVersion
     stateUpdate.linksResolvedAt = FieldValue.serverTimestamp()
   }
-  if (publishAlerts) {
-    const username = targetEntity.username || source.targetChat.slice(1)
-    const feed = messagesToSave.map((message) => ({
-      id: createDocumentId(message.chatId || targetEntity.id, message.id),
-      title: limitedText(message.message, 10000),
-      publishedAt: Math.floor(toMessageDate(message.date).getTime() / 1000),
-      sourceLink: `https://t.me/${username}/${message.id}`,
-    }))
-    // Publish before advancing the cursor so a failed publish is retried on the next run.
-    await publishAlerts(source.key, feed)
-    if (shouldBackfillAlerts) stateUpdate.telegramAlertFeedBackfilledAt = FieldValue.serverTimestamp()
-  }
-  await stateReference.set(stateUpdate, { merge: true })
-
   const result = {
     targetChat: source.targetChat,
     collection: source.firestoreCollection,
@@ -548,8 +541,7 @@ async function synchronizeTelegramSource(client, firestore, source, publishAlert
     deletedCount: retentionMigration.deletedCount + expiredDeletedCount,
     migratedCount: retentionMigration.migratedCount,
   }
-  logger.info('Đồng bộ kênh Telegram hoàn tất.', result)
-  return result
+  return { stateReference, stateUpdate, result, alertRecords }
 }
 
 export async function synchronizeTelegramMessages() {
@@ -578,7 +570,8 @@ export async function synchronizeTelegramMessages() {
       apiHash,
       { connectionRetries: 5 },
     )
-    const results = []
+    const prepared = []
+    const sourceErrors = []
 
     try {
       logger.info('Đang kết nối Telegram.', { sourceCount: telegramSources.length })
@@ -587,11 +580,9 @@ export async function synchronizeTelegramMessages() {
         throw new Error('Telegram session đã hết hạn hoặc chưa được đăng nhập.')
       }
 
-      const publishAlerts = createTelegramAlertPublisher()
-      const sourceErrors = []
       for (const source of telegramSources) {
         try {
-          results.push(await synchronizeTelegramSource(client, firestore, source, publishAlerts))
+          prepared.push(await synchronizeTelegramSource(client, firestore, source))
         } catch (error) {
           sourceErrors.push(error)
           logger.warn('Đồng bộ kênh Telegram thất bại.', {
@@ -599,17 +590,41 @@ export async function synchronizeTelegramMessages() {
           })
         }
       }
-      if (sourceErrors.length) throw sourceErrors[0]
-      logger.info('Đồng bộ tất cả kênh Telegram hoàn tất.', { results })
     } finally {
       await withTimeout(client.disconnect(), 10_000, 'Ngắt kết nối Telegram').catch((error) => {
         logger.warn('Không thể ngắt kết nối Telegram.', { error: error.message })
       })
     }
 
+    if (!prepared.length && sourceErrors.length) throw sourceErrors[0]
+    const fresh = prepared.flatMap(({ alertRecords }) => alertRecords)
+    const reconciliation = await prepareVoucherReconciliation(firestore, fresh)
+    const publishAlerts = createTelegramAlertPublisher()
+    if (publishAlerts) {
+      // Publish removals before deleting so a failed request can recover on the next run.
+      const byId = new Map([...reconciliation.history, ...fresh].map((record) => [record.id, record]))
+      const removedByChannel = new Map()
+      for (const { duplicate } of reconciliation.duplicates) {
+        byId.delete(duplicate.id)
+        if (!removedByChannel.has(duplicate.channel)) removedByChannel.set(duplicate.channel, [])
+        removedByChannel.get(duplicate.channel).push(duplicate.id)
+      }
+      const publishOrder = [...telegramSources].sort((a, b) => Number(removedByChannel.has(b.key)) - Number(removedByChannel.has(a.key)))
+      for (const source of publishOrder) {
+        const feed = [...byId.values()].filter(({ channel }) => channel === source.key)
+          .map(({ id, title, publishedAt, sourceLink, codes }) => ({ id, title, publishedAt, sourceLink, codes }))
+        await publishAlerts(source.key, feed, removedByChannel.get(source.key))
+      }
+    }
+    const duplicateDeletedCount = await reconciliation.complete()
+    for (const { stateReference, stateUpdate } of prepared) await stateReference.set(stateUpdate, { merge: true })
+    const results = prepared.map(({ result }) => result)
+    logger.info('Đã ghi kết quả đồng bộ Telegram.', { results, duplicateDeletedCount })
+    if (sourceErrors.length) throw sourceErrors[0]
+
     await safelyUpdateAutomationStatus(
       'ghi kết quả thành công',
-      () => markAutomationCompleted(firestore, run, 'success', results),
+      () => markAutomationCompleted(firestore, run, 'success', results, null, duplicateDeletedCount),
     )
     return results
   } catch (error) {

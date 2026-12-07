@@ -57,8 +57,10 @@ test('creates, edits and rotates a scoped read-only runner token', async (contex
   const { request, owner, other, records } = setup(context)
   const created = await (await request('', owner, 'PUT', {
     ...settings, emails: [' user@gmail.com ', 'USER@googlemail.com', 'two@gmail.com'],
+    keywords: ['Mã người mới giảm', '100KHSDECW1', '100khsdecw1'],
   })).json()
   assert.deepEqual(created.settings.emails, ['user@gmail.com', 'two@gmail.com'])
+  assert.deepEqual(created.settings.keywords, ['Mã người mới giảm', '100KHSDECW1'])
   assert.match(created.connectionCode, /^owner\.[a-f0-9]{64}$/)
   assert.ok(!JSON.stringify([...records.values()]).includes(created.connectionCode.split('.')[1]))
 
@@ -73,12 +75,14 @@ test('creates, edits and rotates a scoped read-only runner token', async (contex
       { id: '12_34', publishedAt: now, title: 'MÃ NGƯỜI MỚI  GIẢM 100K', sourceLink: 'https://t.me/vouchersan/34' },
       { id: '12_33', publishedAt: now - 10, title: 'Mã người mới giảm 80K', sourceLink: 'https://t.me/vouchersan/33' },
       { id: '12_32', publishedAt: now, title: 'Mã khác', sourceLink: 'https://t.me/vouchersan/32' },
+      { id: '12_31', publishedAt: now, title: 'Tin chỉ có link', codes: ['100KHSDECW1CBIGB'], sourceLink: 'https://t.me/vouchersan/31' },
     ],
   })
   const { feed } = await (await request('/runner?source=telegram', created.connectionCode, 'GET', undefined, '')).json()
   assert.deepEqual(feed.map((record) => [record.id, record.channelName, record.notificationEligible]), [
-    ['telegram:12_34', 'VoucherSan.com', true], ['telegram:12_33', 'VoucherSan.com', false],
+    ['telegram:12_34', 'VoucherSan.com', true], ['telegram:12_31', 'VoucherSan.com', true], ['telegram:12_33', 'VoucherSan.com', false],
   ])
+  assert.deepEqual(feed[1].matchedKeywords, ['100KHSDECW1'])
   assert.equal((await request('/runner?source=telegram', other)).status, 401)
   assert.equal((await runner(created.connectionCode.replace('owner.', 'other.'))).status, 401)
   assert.equal((await request('', created.connectionCode, 'PUT', settings)).status, 401)
@@ -99,7 +103,8 @@ test('rejects invalid, excessive and oversized settings', async (context) => {
   for (const invalid of [
     { ...settings, keyword: '  ' }, { ...settings, emails: ['other@example.com'] },
     { ...settings, emails: Array.from({ length: 11 }, (_, index) => `${index}@gmail.com`) },
-    'x'.repeat(5000),
+    { ...settings, keywords: Array(21).fill('Mã người mới giảm') },
+    'x'.repeat(17000),
   ]) {
     assert.equal((await request('', owner, 'PUT', invalid)).status, 400)
   }

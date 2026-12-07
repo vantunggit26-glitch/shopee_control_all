@@ -84,6 +84,7 @@ export async function createTodoRepository(collectionName) {
           status: 'pending',
           completed: false,
           source: 'telegram',
+          publiclyVisible: true,
           matchedKeyword: limitedText(message.matchedKeyword, 100),
           containsNewUserKeyword: Boolean(message.containsNewUserKeyword),
           channelKey: limitedText(message.channelKey, 100),
