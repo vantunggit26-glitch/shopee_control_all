@@ -5,6 +5,7 @@ const jsonHeaders = {
 const statusKey = 'telegram:dispatch:latest'
 const acceptedKey = 'telegram:dispatch:accepted'
 const statusTtl = 7 * 24 * 60 * 60
+const staleQueueMs = 30 * 60 * 1000
 
 function getAllowedOrigin(request, env) {
   const requestOrigin = request.headers.get('origin') || ''
@@ -56,11 +57,14 @@ function githubHeaders(env) {
   }
 }
 
-function workflowApiUrl(env, suffix = '') {
+function actionsApiUrl(env, path) {
   const owner = encodeURIComponent(env.GITHUB_OWNER)
   const repository = encodeURIComponent(env.GITHUB_REPOSITORY)
-  const workflowId = encodeURIComponent(env.GITHUB_WORKFLOW_ID)
-  return `https://api.github.com/repos/${owner}/${repository}/actions/workflows/${workflowId}${suffix}`
+  return `https://api.github.com/repos/${owner}/${repository}/actions${path}`
+}
+
+function workflowApiUrl(env, suffix = '') {
+  return actionsApiUrl(env, `/workflows/${encodeURIComponent(env.GITHUB_WORKFLOW_ID)}${suffix}`)
 }
 
 function githubFailure(response, error) {
@@ -70,6 +74,37 @@ function githubFailure(response, error) {
       error,
       githubStatus: response.status,
       githubRequestId: response.headers.get('x-github-request-id') || '',
+    },
+  }
+}
+
+function canCheckStaleQueue(run, now) {
+  const createdAt = Date.parse(run.created_at)
+  const updatedAt = Date.parse(run.updated_at)
+  return run.status === 'queued' && Number.isSafeInteger(run.id) && run.id > 0
+    && now - Math.max(createdAt, updatedAt) >= staleQueueMs
+}
+
+async function checkStaleQueue(env, run) {
+  const response = await fetch(actionsApiUrl(env, `/runs/${run.id}/jobs?filter=latest&per_page=1`), {
+    headers: githubHeaders(env),
+    signal: AbortSignal.timeout(8_000),
+  })
+  if (!response.ok) return { failure: githubFailure(response, 'Không thể xác minh job của lượt đang xếp hàng.') }
+
+  const { total_count: count, jobs } = await response.json()
+  if (!Number.isSafeInteger(count) || count < 0 || !Array.isArray(jobs) || jobs.length > count) {
+    throw new Error('GitHub không trả về thông tin job hợp lệ.')
+  }
+  return { run, empty: count === 0 }
+}
+
+function blockedByRun(run) {
+  return {
+    status: 409,
+    body: {
+      error: 'Một lượt đồng bộ đang chờ hoặc đang chạy.',
+      runUrl: run.html_url || '',
     },
   }
 }
@@ -86,15 +121,20 @@ async function requestWorkflowRun(env) {
   const { workflow_runs: runs } = await runsResponse.json()
   if (!Array.isArray(runs)) throw new Error('GitHub không trả về danh sách lượt đồng bộ.')
 
-  const activeRun = runs.find((run) => run.status !== 'completed')
-  if (activeRun) {
-    return {
-      status: 409,
-      body: {
-        error: 'Một lượt đồng bộ đang chờ hoặc đang chạy.',
-        runUrl: activeRun.html_url || '',
-      },
-    }
+  const activeRuns = runs.filter((run) => run.status !== 'completed')
+  const now = Date.now()
+  const activeRun = activeRuns.find((run) => !canCheckStaleQueue(run, now))
+  if (activeRun) return blockedByRun(activeRun)
+
+  // GitHub can report a stale run as queued even though it never created a job.
+  // Preserve the workflow's own concurrency group; if the jobs check fails, do not dispatch.
+  const checked = await Promise.all(activeRuns.map((run) => checkStaleQueue(env, run)))
+  const failedCheck = checked.find((entry) => entry.failure)
+  if (failedCheck) return failedCheck.failure
+  const queuedWithJob = checked.find((entry) => !entry.empty)
+  if (queuedWithJob) return blockedByRun(queuedWithJob.run)
+  if (checked.length) {
+    console.info({ message: 'Bỏ qua lượt xếp hàng quá 30 phút và chưa có job GitHub.', runIds: checked.map(({ run }) => run.id) })
   }
 
   const dispatchResponse = await fetch(workflowApiUrl(env, '/dispatches'), {
@@ -216,7 +256,7 @@ export default {
     const result = await dispatchAndRecord(env, 'schedule')
     if (result.status === 502) {
       const { error, githubStatus, githubRequestId } = result.body
-      throw new Error(`${error} HTTP ${githubStatus} (${githubRequestId || 'không có mã yêu cầu'})`)
+      throw new Error(githubStatus ? `${error} HTTP ${githubStatus} (${githubRequestId || 'không có mã yêu cầu'})` : error)
     }
 
     console.info({

@@ -3,9 +3,11 @@
 This Worker triggers `.github/workflows/telegram-hourly-sync.yml` through
 GitHub's `workflow_dispatch` API every 15 minutes at :07, :22, :37, and :52 UTC.
 It also accepts authenticated requests from the Account Vault UI. Both paths
-skip dispatch when a recent run is queued or running. The workflow's
-concurrency group serializes any requests that arrive at the same time.
-Scheduled dispatch outcomes are available in Cloudflare Workers Observability.
+skip dispatch when a run is active, except for `queued` runs that have not
+changed for at least 30 minutes and that GitHub confirms have no jobs. If
+the jobs check fails, the Worker does not dispatch. The workflow's concurrency
+group serializes any requests that arrive at the same time. Scheduled dispatch
+outcomes and ignored run IDs are available in Cloudflare Workers Observability.
 
 Security boundaries:
 
