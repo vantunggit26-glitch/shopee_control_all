@@ -50,11 +50,18 @@ function matchingVoucherCodes_(item, keywords) {
 
 function sendVoucherCodes_(email, subject, codes) {
   // codes contain only validated ASCII alphanumerics. No Telegram text or links enter the email.
-  const htmlBody = codes.map(code => {
-    const href = `${VOUCHER_COPY_PAGE}#${encodeURIComponent(code)}`;
-    return `<p><a href="${href}" title="Sao chép ${code}" style="font-family:monospace;font-size:16px;color:#1555a0">${code}</a></p>`;
-  }).join('');
-  MailApp.sendEmail({ to: email, subject, body: codes.join('\n'), htmlBody });
+  const entries = codes.map(code => ({ code, href: `${VOUCHER_COPY_PAGE}#${encodeURIComponent(code)}` }));
+  const cards = entries.map(({ code, href }) =>
+    '<div style="margin:0 0 12px;padding:16px;border:1px solid #d8e1eb;border-radius:12px;background-color:#ffffff">'
+    + `<span dir="ltr" style="display:block;margin:0 0 12px;font-family:Arial,sans-serif;font-size:22px;font-weight:700;line-height:1.35;letter-spacing:0.04em;word-break:break-all;color:#14243b">${code}</span>`
+    + `<a href="${href}" title="Sao chép ${code}" style="display:inline-block;padding:10px 16px;border-radius:8px;background-color:#1555a0;font-family:Arial,sans-serif;font-size:14px;font-weight:700;line-height:20px;color:#ffffff;text-decoration:none">Sao chép mã</a>`
+    + '</div>').join('');
+  const htmlBody = '<div lang="vi" style="max-width:560px;margin:0 auto;padding:12px 0;font-family:Arial,sans-serif;color:#14243b">'
+    + '<p style="margin:0 0 4px;font-size:13px;line-height:18px;font-weight:700;color:#455b74">Account Vault</p>'
+    + '<h1 style="margin:0 0 16px;font-size:20px;line-height:26px;font-weight:700">Mã giảm giá</h1>'
+    + cards + '</div>';
+  const body = entries.map(({ code, href }) => `${code}\nSao chép mã: ${href}`).join('\n\n');
+  MailApp.sendEmail({ to: email, subject, body, htmlBody });
 }
 
 function installAlerts() {
@@ -90,9 +97,9 @@ function checkVouchers() {
 
     const now = Math.floor(Date.now() / 1000);
     const sent = props.getProperties();
+    // Only legacy message IDs expire. Code markers have no TTL and are per recipient.
     for (const [key, createdAt] of Object.entries(sent)) {
-      if ((key.startsWith('sent:') || key.startsWith('sent-code:'))
-        && now - Number(createdAt) > 6 * 86400) props.deleteProperty(key);
+      if (key.startsWith('sent:') && now - Number(createdAt) > 6 * 86400) props.deleteProperty(key);
     }
     const sentKey = (email, code) => `sent-code:${email}:${code}`;
     for (const email of settings.emails) {
@@ -100,8 +107,15 @@ function checkVouchers() {
       const pending = [...new Set(candidates)].filter(code => !sent[sentKey(email, code)]).slice(0, 20);
       if (!pending.length) continue;
       if (MailApp.getRemainingDailyQuota() < 1) return;
-      sendVoucherCodes_(email, `[Account Vault] ${pending.length} mã giảm giá mới`, pending);
-      props.setProperties(Object.fromEntries(pending.map(code => [sentKey(email, code), String(now)])));
+      // Refuse to send if the storage quota prevents recording this delivery.
+      const keys = pending.map(code => sentKey(email, code));
+      props.setProperties(Object.fromEntries(keys.map(key => [key, '1'])));
+      try {
+        sendVoucherCodes_(email, `[Account Vault] ${pending.length} mã giảm giá mới`, pending);
+      } catch (error) {
+        for (const key of keys) props.deleteProperty(key);
+        throw error;
+      }
     }
   } finally {
     lock.releaseLock();

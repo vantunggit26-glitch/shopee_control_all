@@ -46,16 +46,87 @@ test('scheduled emails contain only valid, matching codes and deduplicate per Gm
   app.checkVouchers()
   const messages = sent.map(([message]) => message)
   assert.deepEqual(messages.map(message => message.to), settings.emails)
-  assert.equal(messages[0].body, 'TITLE100K\n100KHSDECW1CBIGB')
-  assert.equal(messages[1].body, 'TITLE100K\n100KHSDECW1CBIGB\nLEGACY50K')
-  assert.match(messages[0].htmlBody, /href="https:\/\/shopeetung\.web\.app\/copy-voucher\.html#100KHSDECW1CBIGB"/)
+  const block = value => `${value}\nSao chép mã: https://shopeetung.web.app/copy-voucher.html#${value}`
+  assert.equal(messages[0].body, [block('TITLE100K'), block('100KHSDECW1CBIGB')].join('\n\n'))
+  assert.equal(messages[1].body, [block('TITLE100K'), block('100KHSDECW1CBIGB'), block('LEGACY50K')].join('\n\n'))
+  assert.match(messages[0].htmlBody,
+    /<span[^>]*font-family:Arial,sans-serif;font-size:22px;font-weight:700[^>]*>100KHSDECW1CBIGB<\/span><a href="https:\/\/shopeetung\.web\.app\/copy-voucher\.html#100KHSDECW1CBIGB"[^>]*>Sao chép mã<\/a>/)
+  assert.match(messages[0].htmlBody, /<h1[^>]*>Mã giảm giá<\/h1>/)
+  assert.equal(messages[0].htmlBody.match(/border:1px solid #d8e1eb/g).length, 2)
+  assert.doesNotMatch(messages[0].htmlBody, /monospace/)
   assert.doesNotMatch(messages[0].htmlBody, /VoucherSan|t\.me|Ưu đãi|OTHER[12]|123456|<script>/)
-  assert.equal(typeof props['sent-code:first@gmail.com:100KHSDECW1CBIGB'], 'string')
+  assert.equal(props['sent-code:first@gmail.com:100KHSDECW1CBIGB'], '1')
 
   settings.enabled = false
   feed.push({ publishedAt: 204, id: 'muted', title: 'Mã người mới giảm 20K', codes: ['MUTED20K'], notificationEligible: true })
   app.checkVouchers()
   assert.equal(sent.length, 2)
+})
+
+test('scheduled alerts keep old sent codes when a different post repeats them', () => {
+  const oldMarker = String(Math.floor(Date.now() / 1000) - 60 * 86400)
+  const props = { 'sent-code:first@gmail.com:REPEAT100K': oldMarker }
+  const settings = { startsAt: 100, enabled: true, keywords: ['deal'], emails: ['first@gmail.com', 'second@gmail.com'] }
+  const feed = [{ id: 'new-post', title: 'Deal', publishedAt: 101, notificationEligible: true, codes: ['REPEAT100K', 'FRESH100K'] }]
+  const sent = []
+  const checkVouchers = runInNewContext(code + '\n;checkVouchers', {
+    UrlFetchApp: { fetch: () => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify({ settings, feed }) }) },
+    PropertiesService: { getScriptProperties: () => ({
+      getProperty: () => 'test-token', getProperties: () => ({ ...props }),
+      setProperties: values => Object.assign(props, values), deleteProperty: key => delete props[key],
+    }) },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+    MailApp: { getRemainingDailyQuota: () => 100, sendEmail: message => sent.push(message) },
+  })
+
+  checkVouchers()
+  feed.push({ ...feed[0], id: 'another-post', publishedAt: 102 })
+  checkVouchers()
+  assert.equal(sent.length, 2)
+  assert.equal(sent[0].to, 'first@gmail.com')
+  assert.match(sent[0].body, /FRESH100K/)
+  assert.doesNotMatch(sent[0].body, /REPEAT100K/)
+  assert.equal(sent[1].to, 'second@gmail.com')
+  assert.match(sent[1].body, /REPEAT100K/)
+  assert.equal(props['sent-code:first@gmail.com:REPEAT100K'], oldMarker)
+})
+
+test('scheduled alerts reserve code history before sending and undo the reservation if email fails', () => {
+  const props = {}
+  const settings = { startsAt: 100, enabled: true, keywords: ['deal'], emails: ['first@gmail.com'] }
+  const feed = [{ id: 'post', title: 'Deal', publishedAt: 101, notificationEligible: true, codes: ['MATCH100K'] }]
+  const marker = 'sent-code:first@gmail.com:MATCH100K'
+  let storageError = true
+  let mailError = true
+  let mailAttempts = 0
+  const checkVouchers = runInNewContext(code + '\n;checkVouchers', {
+    UrlFetchApp: { fetch: () => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify({ settings, feed }) }) },
+    PropertiesService: { getScriptProperties: () => ({
+      getProperty: () => 'test-token', getProperties: () => ({ ...props }),
+      setProperties: values => {
+        if (storageError) throw new Error('storage quota')
+        Object.assign(props, values)
+      },
+      deleteProperty: key => delete props[key],
+    }) },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+    MailApp: { getRemainingDailyQuota: () => 100, sendEmail: () => {
+      mailAttempts++
+      assert.equal(props[marker], '1')
+      if (mailError) throw new Error('mail failed')
+    } },
+  })
+
+  assert.throws(checkVouchers, /storage quota/)
+  assert.equal(mailAttempts, 0)
+  storageError = false
+  assert.throws(checkVouchers, /mail failed/)
+  assert.equal(props[marker], undefined)
+  mailError = false
+  checkVouchers()
+  checkVouchers()
+  assert.equal(mailAttempts, 2)
+  assert.equal(props[marker], '1')
 })
 
 function setupManualTest(feed, quota = 100) {
@@ -93,7 +164,7 @@ test('manual test emails only codes from the latest usable match even if alerts 
   assert.deepEqual(sent.map(([message]) => message.to), settings.emails)
   for (const [{ subject, body, htmlBody }] of sent) {
     assert.match(subject, /Gửi thử mã giảm giá/)
-    assert.equal(body, 'LATEST100K')
+    assert.equal(body, 'LATEST100K\nSao chép mã: https://shopeetung.web.app/copy-voucher.html#LATEST100K')
     assert.match(htmlBody, /copy-voucher\.html#LATEST100K/)
     assert.doesNotMatch(htmlBody, /t\.me|50K|20K|người mới/)
   }
