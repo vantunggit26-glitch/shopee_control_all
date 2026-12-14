@@ -1,6 +1,7 @@
 // Replace the old Code.gs in the existing project. Keep its checkVouchers trigger.
 const VOUCHER_WORKER = 'https://shopee-website-vouchers.vantunggit26.workers.dev';
 const CONNECTION_PROPERTY = 'ACCOUNT_VAULT_ALERT_CODE';
+const VOUCHER_COPY_PAGE = 'https://shopeetung.web.app/copy-voucher.html';
 
 function readVoucherJson_(path, token) {
   const response = UrlFetchApp.fetch(VOUCHER_WORKER + path, {
@@ -32,17 +33,28 @@ function loadVoucherSettings_(props, includeFeed = false) {
   return { ...result, settings: { ...settings, keywords } };
 }
 
-function matchedVoucherKeywords_(item, keywords) {
-  const normalize = value => String(value || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
-  const searchable = [item.title, ...(item.codes || [])].map(normalize);
-  return keywords.filter(keyword => searchable.some(value => value.includes(normalize(keyword))));
+function normalizeVoucherText_(value) {
+  return String(value || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
-function formatVoucherAlert_(item, keywords) {
-  const link = (item.links || []).find(url => /^https:\/\//i.test(url));
-  return [item.channelName, item.title,
-    item.codes?.length ? `Mã: ${item.codes.join(', ')}` : '',
-    `Từ khóa khớp: ${keywords.join(', ')}`, link].filter(Boolean).join('\n');
+function matchingVoucherCodes_(item, keywords) {
+  if (!Array.isArray(item.codes)) return [];
+  const codes = [...new Set(item.codes.filter(code => typeof code === 'string'
+    && /^[A-Z0-9]{5,40}$/.test(code) && /[A-Z]/.test(code)))];
+  const needles = keywords.map(normalizeVoucherText_).filter(Boolean);
+  const direct = codes.filter(code => needles.some(needle => code.toLowerCase().includes(needle)));
+  if (direct.length) return direct;
+  const title = normalizeVoucherText_(item.title);
+  return needles.some(needle => title.includes(needle)) ? codes : [];
+}
+
+function sendVoucherCodes_(email, subject, codes) {
+  // codes contain only validated ASCII alphanumerics. No Telegram text or links enter the email.
+  const htmlBody = codes.map(code => {
+    const href = `${VOUCHER_COPY_PAGE}#${encodeURIComponent(code)}`;
+    return `<p><a href="${href}" title="Sao chép ${code}" style="font-family:monospace;font-size:16px;color:#1555a0">${code}</a></p>`;
+  }).join('');
+  MailApp.sendEmail({ to: email, subject, body: codes.join('\n'), htmlBody });
 }
 
 function installAlerts() {
@@ -73,22 +85,23 @@ function checkVouchers() {
     const { settings, feed } = loadVoucherSettings_(props, true);
     if (!settings.enabled) return;
     const matched = feed.filter(item => item.id && item.notificationEligible === true && item.publishedAt >= settings.startsAt)
-      .map(item => ({ item, keywords: matchedVoucherKeywords_(item, settings.keywords) }))
-      .filter(({ keywords }) => keywords.length > 0);
+      .map(item => ({ id: item.id, codes: matchingVoucherCodes_(item, settings.keywords) }))
+      .filter(({ codes }) => codes.length > 0);
 
     const now = Math.floor(Date.now() / 1000);
     const sent = props.getProperties();
     for (const [key, createdAt] of Object.entries(sent)) {
-      if (key.startsWith('sent:') && now - Number(createdAt) > 6 * 86400) props.deleteProperty(key);
+      if ((key.startsWith('sent:') || key.startsWith('sent-code:'))
+        && now - Number(createdAt) > 6 * 86400) props.deleteProperty(key);
     }
-    const sentKey = (email, item) => `sent:${email}:${item.id}`;
+    const sentKey = (email, code) => `sent-code:${email}:${code}`;
     for (const email of settings.emails) {
-      const pending = matched.filter(({ item }) => !sent[sentKey(email, item)]).slice(0, 20);
+      const candidates = matched.filter(({ id }) => !sent[`sent:${email}:${id}`]).flatMap(({ codes }) => codes);
+      const pending = [...new Set(candidates)].filter(code => !sent[sentKey(email, code)]).slice(0, 20);
       if (!pending.length) continue;
       if (MailApp.getRemainingDailyQuota() < 1) return;
-      const lines = pending.map(({ item, keywords }) => formatVoucherAlert_(item, keywords));
-      MailApp.sendEmail(email, `[Account Vault] ${pending.length} tin Telegram khớp từ khóa`, lines.join('\n\n'));
-      props.setProperties(Object.fromEntries(pending.map(({ item }) => [sentKey(email, item), String(now)])));
+      sendVoucherCodes_(email, `[Account Vault] ${pending.length} mã giảm giá mới`, pending);
+      props.setProperties(Object.fromEntries(pending.map(code => [sentKey(email, code), String(now)])));
     }
   } finally {
     lock.releaseLock();
@@ -101,21 +114,20 @@ function sendLatestVoucherTest() {
 
   let latest;
   for (const item of feed) {
-    if (item?.id && Number.isFinite(item.publishedAt) && matchedVoucherKeywords_(item, settings.keywords).length
-      && (!latest || item.publishedAt > latest.publishedAt)) latest = item;
+    if (!item?.id || !Number.isFinite(item.publishedAt) || (latest && item.publishedAt <= latest.publishedAt)) continue;
+    const codes = matchingVoucherCodes_(item, settings.keywords);
+    if (codes.length) latest = { publishedAt: item.publishedAt, codes };
   }
   if (!latest) {
-    console.log('Không tìm thấy tin hoặc mã khớp từ khóa. Không gửi email.');
+    console.log('Không tìm thấy mã hợp lệ khớp từ khóa. Không gửi email.');
     return;
   }
   if (MailApp.getRemainingDailyQuota() < settings.emails.length) {
     throw new Error('Hạn mức gửi email còn lại không đủ cho danh sách Gmail đã lưu.');
   }
 
-  const keywords = matchedVoucherKeywords_(latest, settings.keywords);
-  const body = 'Đây là email gửi thử với tin Telegram khớp gần nhất:\n\n' + formatVoucherAlert_(latest, keywords);
   for (const email of settings.emails) {
-    MailApp.sendEmail(email, `[Account Vault] Gửi thử: ${keywords[0]}`, body);
+    sendVoucherCodes_(email, '[Account Vault] Gửi thử mã giảm giá', latest.codes);
   }
-  console.log(`Đã gửi thử tin mới nhất tới ${settings.emails.length} địa chỉ Gmail.`);
+  console.log(`Đã gửi thử ${latest.codes.length} mã tới ${settings.emails.length} địa chỉ Gmail.`);
 }
